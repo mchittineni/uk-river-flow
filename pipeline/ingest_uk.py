@@ -28,7 +28,8 @@ import json
 import logging
 import sys
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from collections.abc import Iterator
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -50,6 +51,11 @@ DAILY_MEAN_FRAGMENT = "-flow-m-86400-"
 # so the UI can say so.
 QUALITY_ORDER = {"Good": 3, "Unchecked": 2, "Estimated": 1, "Suspect": 0, "Missing": 0}
 REJECT_QUALITY = frozenset({"Missing", "Suspect"})
+
+# Longest range asked for in one readings request. The API sends nothing until the
+# whole answer is ready: about 12 s for a week of older data but 46 s for a month,
+# which is past the 45 s socket timeout in `riverflow.http`.
+MAX_DAYS_PER_REQUEST = 7
 
 SOURCES = [
     {
@@ -132,57 +138,69 @@ def fetch_stations(http: Http) -> dict[str, dict]:
     return by_measure
 
 
+def date_windows(start: date, end: date, days: int) -> Iterator[tuple[date, date]]:
+    """Split an inclusive date range into consecutive, non-overlapping windows."""
+    while start <= end:
+        last = min(end, start + timedelta(days=days - 1))
+        yield start, last
+        start = last + timedelta(days=1)
+
+
 def fetch_daily_readings(http: Http, start: datetime, end: datetime) -> dict[str, list[tuple[datetime, float, str]]]:
     """Daily mean discharge for every station, as (timestamp, value, quality).
 
     Requested as CSV rather than JSON: the same 30-day national window is ~5 MB
     of CSV against ~30 MB of JSON-LD, because every JSON row repeats the full
     measure URI and key names.
+
+    Long ranges are fetched in windows of `MAX_DAYS_PER_REQUEST`, so a slow or
+    failed response costs one window's retry rather than the whole range.
     """
     log.info("fetching daily mean flow %s .. %s", start.date(), end.date())
-    raw = http.get_bytes(
-        f"{HYDROLOGY}/data/readings.csv",
-        {
-            "observedProperty": "waterFlow",
-            "period": 86400,
-            "mineq-date": start.date().isoformat(),
-            "maxeq-date": end.date().isoformat(),
-            "_limit": 2_000_000,
-        },
-    )
-    log.info("  %.1f MB of CSV", len(raw) / 1e6)
-
     readings: dict[str, list[tuple[datetime, float, str]]] = defaultdict(list)
     rejected = negatives = 0
 
-    for row in csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))):
-        measure = (row.get("measure") or "").rsplit("/", 1)[-1]
-        if DAILY_MEAN_FRAGMENT not in measure:
-            continue
+    for first, last in date_windows(start.date(), end.date(), MAX_DAYS_PER_REQUEST):
+        raw = http.get_bytes(
+            f"{HYDROLOGY}/data/readings.csv",
+            {
+                "observedProperty": "waterFlow",
+                "period": 86400,
+                "mineq-date": first.isoformat(),
+                "maxeq-date": last.isoformat(),
+                "_limit": 2_000_000,
+            },
+        )
+        log.info("  %s .. %s: %.1f MB of CSV", first, last, len(raw) / 1e6)
 
-        quality = (row.get("quality") or "Unchecked").strip()
-        if quality in REJECT_QUALITY:
-            rejected += 1
-            continue
+        for row in csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))):
+            measure = (row.get("measure") or "").rsplit("/", 1)[-1]
+            if DAILY_MEAN_FRAGMENT not in measure:
+                continue
 
-        raw_value = (row.get("value") or "").strip()
-        if not raw_value:
-            continue
-        try:
-            value = float(raw_value)
-        except ValueError:
-            continue
+            quality = (row.get("quality") or "Unchecked").strip()
+            if quality in REJECT_QUALITY:
+                rejected += 1
+                continue
 
-        if value < 0:
-            # Tidal reach or a sensor fault. Dropped rather than clamped to zero,
-            # because a fabricated zero looks like a real drought on the map.
-            negatives += 1
-            continue
+            raw_value = (row.get("value") or "").strip()
+            if not raw_value:
+                continue
+            try:
+                value = float(raw_value)
+            except ValueError:
+                continue
 
-        stamp = parse_date(row.get("date") or row.get("dateTime") or "")
-        if stamp is None:
-            continue
-        readings[measure].append((stamp, value, quality))
+            if value < 0:
+                # Tidal reach or a sensor fault. Dropped rather than clamped to zero,
+                # because a fabricated zero looks like a real drought on the map.
+                negatives += 1
+                continue
+
+            stamp = parse_date(row.get("date") or row.get("dateTime") or "")
+            if stamp is None:
+                continue
+            readings[measure].append((stamp, value, quality))
 
     log.info(
         "  %d measures with readings (dropped %d flagged rows, %d negative values)",

@@ -10,7 +10,8 @@
  * The bundle is also ~940 KB against Cesium's ~5.5 MB plus workers.
  */
 
-import maplibregl from "maplibre-gl";
+import * as maplibregl from "maplibre-gl";
+import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import "maplibre-gl/dist/maplibre-gl.css";
 
 import { STATE_COLOURS, STATE_COLOUR_EXPRESSION } from "./palette.js";
@@ -65,6 +66,10 @@ export const LAYERS = {
 };
 
 const EMPTY = { type: "FeatureCollection", features: [] };
+
+// MapLibre loads its worker from a separate file. Importing the URL makes the build
+// ship that file; without it the page loads but the map stays empty.
+maplibregl.setWorkerUrl(workerUrl);
 
 export function createMap(container, meta, { theme = "dark" } = {}) {
   const centre = meta?.region?.centre ?? [-2.2, 54.2];

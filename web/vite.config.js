@@ -89,14 +89,12 @@ const TERRAIN_ORIGIN = "https://s3.amazonaws.com";
 /**
  * Content Security Policy for the built site.
  *
- * Notes on the two directives that look loose:
+ * One directive looks loose:
  *
  *   `style-src 'unsafe-inline'` — MapLibre positions every marker, control and
  *   popup by writing to `element.style`, and CSP counts a style *attribute* as
  *   inline style. There is no nonce mechanism for attributes, so the alternative
  *   is not a tighter policy, it is a broken map.
- *
- *   `worker-src blob:` — MapLibre compiles its tile workers from a Blob URL.
  *
  * Everything else is closed: no inline script, no `eval`, no plugins, no framing,
  * no form posts, and no base-tag rewriting of relative URLs.
@@ -104,9 +102,9 @@ const TERRAIN_ORIGIN = "https://s3.amazonaws.com";
 const CSP_DIRECTIVES = {
   "default-src": ["'self'"],
   "script-src": ["'self'"],
-  "worker-src": ["'self'", "blob:"],
+  "worker-src": ["'self'"],
   // Retained for browsers that predate worker-src and fall back to child-src.
-  "child-src": ["'self'", "blob:"],
+  "child-src": ["'self'"],
   "style-src": ["'self'", "'unsafe-inline'"],
   "img-src": ["'self'", "data:", "blob:", TILE_ORIGIN, TERRAIN_ORIGIN],
   "connect-src": ["'self'", TILE_ORIGIN, TERRAIN_ORIGIN],
@@ -206,11 +204,13 @@ export default defineConfig({
     emptyOutDir: true,
     target: "es2022",
     sourcemap: true,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
         // MapLibre is ~90% of the bundle and changes rarely; splitting it means a
         // data or UI change does not invalidate a ~900 KB cached chunk.
-        manualChunks: { maplibre: ["maplibre-gl"] },
+        codeSplitting: {
+          groups: [{ name: "maplibre", test: /node_modules[\\/]maplibre-gl[\\/]/ }],
+        },
       },
     },
   },

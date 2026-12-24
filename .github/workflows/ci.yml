@@ -17,6 +17,7 @@ jobs:
   pipeline:
     name: Pipeline (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -60,6 +61,7 @@ jobs:
   web:
     name: Front end
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout Repository
@@ -101,7 +103,7 @@ jobs:
       - name: Enforce the page-weight budget
         run: |
           BUDGET_KB=1200
-          TOTAL=$(find web/dist/assets -type f \( -name '*.js' -o -name '*.css' \) -print0 \
+          TOTAL=$(find web/dist/assets -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.css' \) -print0 \
             | xargs -0 -r gzip -c | wc -c)
           TOTAL_KB=$((TOTAL / 1024))
           echo "gzipped app assets: ${TOTAL_KB} KB (budget ${BUDGET_KB} KB)"

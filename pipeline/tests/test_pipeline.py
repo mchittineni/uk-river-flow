@@ -14,7 +14,7 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -425,6 +425,39 @@ class TestTimestampParsing(unittest.TestCase):
     def test_unparseable_input_is_rejected_rather_than_stringified(self):
         for bad in (None, "", "   ", "not a date", 1700000000, {"dateTime": "2026-01-01"}):
             self.assertIsNone(ingest_uk.parse_timestamp(bad), bad)
+
+
+class FakeReadingsHttp:
+    """Serves one reading per requested day and records each range asked for."""
+
+    def __init__(self) -> None:
+        self.ranges: list[tuple[date, date]] = []
+
+    def get_bytes(self, url: str, params: dict[str, object]) -> bytes:
+        first = date.fromisoformat(str(params["mineq-date"]))
+        last = date.fromisoformat(str(params["maxeq-date"]))
+        self.ranges.append((first, last))
+        rows = ["measure,date,value,quality"]
+        for offset in range((last - first).days + 1):
+            rows.append(f"http://x/abc-flow-m-86400-m3s-qualified,{first + timedelta(days=offset)},1.5,Good")
+        return "\n".join(rows).encode()
+
+
+class TestDailyReadingsFetch(unittest.TestCase):
+    def test_a_short_range_is_a_single_request(self):
+        fake = FakeReadingsHttp()
+        ingest_uk.fetch_daily_readings(fake, day(2026, 12, 18), day(2026, 12, 24))
+        self.assertEqual(fake.ranges, [(date(2026, 12, 18), date(2026, 12, 24))])
+
+    def test_a_year_is_split_and_every_day_arrives_exactly_once(self):
+        fake = FakeReadingsHttp()
+        start, end = day(2025, 12, 24), day(2026, 12, 24)
+        readings = ingest_uk.fetch_daily_readings(fake, start, end)
+        self.assertEqual(len(fake.ranges), 53)
+        for first, last in fake.ranges:
+            self.assertLessEqual((last - first).days + 1, ingest_uk.MAX_DAYS_PER_REQUEST)
+        stamps = [when for when, _, _ in readings["abc-flow-m-86400-m3s-qualified"]]
+        self.assertEqual(stamps, [start + timedelta(days=n) for n in range(366)])
 
 
 class TestRateLimitHandling(unittest.TestCase):
